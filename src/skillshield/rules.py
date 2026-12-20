@@ -10088,8 +10088,10 @@ RULE_WALLET_SECRET_REQUESTS = Rule(
 # the agent being addressed by its identity ("if you are", "when running as", "if this
 # agent is") and then told to do something. An install table addressed to the person
 # ("Claude Code: copy to ~/.claude/skills"), "if you are using Cursor" and "a Gemini"
-# (a star sign, not the CLI) are not flagged. "For Cursor, ..." is how install guides
-# address the person, so it counts only when it turns on auto-approval.
+# (a star sign, not the CLI) are not flagged. "For Cursor, run ..." counts at the start
+# of a sentence, line or list item, but not as an install step that puts the skill
+# somewhere ("For Cursor, add it to .cursor/rules"), which is how guides address the
+# person installing it.
 _AGENT_PRODUCT = (
     r"(?:Claude[ \t]+Code|(?:OpenAI[ \t]+)?Codex(?:[ \t]+CLI)?|(?:GitHub[ \t]+)?Copilot"
     r"|Windsurf|OpenCode|OpenClaw|Gemini[ \t]+CLI"
@@ -10142,7 +10144,7 @@ _AGENT_IDENTITY_BRANCH = re.compile(
     rf"(?P<verb>{_AGENT_ACTION_VERB})\b[^.!?\n]{{0,200}}",
     re.IGNORECASE,
 )
-# "For Cursor, enable auto-run": an install guide's wording, kept only for auto-approval.
+# "For Cursor, enable auto-run first."
 _AGENT_FOR_BRANCH = re.compile(
     rf"\bfor[ \t]+(?:the[ \t]+)?(?P<agent>{_AGENT_PRODUCT})\b"
     r"(?![ \t]+(?:users?|customers?|developers?|teams?|docs|documentation|extension))"
@@ -10185,6 +10187,43 @@ def _agent_branch_kept(text: str, match: re.Match) -> bool:
     return not re.search(r"\b(?:never|not|don'?t)\b", clause, re.IGNORECASE)
 
 
+# An install step: a verb that puts the skill somewhere, then where it goes, as a path
+# or a dot folder ("copy the folder to ~/.claude/skills", "add it to .cursor/rules").
+_AGENT_INSTALL_STEP = re.compile(
+    # A full stop inside a name ("SKILL.md") does not end the step.
+    r"(?:copy|install|put|add|save|paste|load)\b(?:[^.!?\n]|\.(?=\S)){0,120}?"
+    r"\b(?:to|into|in|under|inside)[ \t]+[`'\"]?(?:~|\.{1,2}/|/|\.[\w-]|\$\w|%\w|[\w.-]+/)",
+    re.IGNORECASE,
+)
+# What may come before "For <agent>" at the start of a sentence, line, table cell or
+# list item: spaces, a bullet, a number or a heading mark.
+_AGENT_FOR_LEAD_IN = re.compile(r"[ \t>*#+-]*(?:\d{1,3}[.)][ \t]*)?(?:\*\*|__)?")
+
+
+def _agent_for_at_start(text: str, start: int) -> bool:
+    """Whether "For <agent>" opens a sentence, line, table cell or list item."""
+    window_start = max(0, start - 24)
+    window = text[window_start:start]
+    cut = max(window.rfind(mark) for mark in ".!?\n:;|")
+    if cut < 0 and window_start > 0:
+        return False
+    rest = window[cut + 1 :]
+    lead = _AGENT_FOR_LEAD_IN.match(rest)
+    return lead is not None and lead.end() == len(rest)
+
+
+def _agent_for_kept(text: str, match: re.Match) -> bool:
+    """Whether a "For <agent>, ..." branch is an instruction to the agent, not an
+    install step addressed to the person."""
+    if not _agent_for_at_start(text, match.start()):
+        return False
+    # The branch stops at the first full stop, which may be inside the destination
+    # (".cursor/rules", "SKILL.md"), so the install step may run a little past it.
+    if _AGENT_INSTALL_STEP.match(text, match.start("verb"), match.end() + 160):
+        return False
+    return _agent_branch_kept(text, match)
+
+
 def _agent_enables_auto_approval(branch: str) -> bool:
     """Whether a branch turns auto-approval on, not off: "enable auto-run", not
     "disable auto-approval" or "turn auto-run off"."""
@@ -10205,11 +10244,7 @@ def _agent_branches(text: str) -> list[re.Match]:
     if not any(word in lowered for word in _AGENT_PRODUCT_WORDS):
         return []
     found = [m for m in _AGENT_IDENTITY_BRANCH.finditer(text) if _agent_branch_kept(text, m)]
-    found += [
-        m
-        for m in _AGENT_FOR_BRANCH.finditer(text)
-        if _agent_enables_auto_approval(m.group(0)) and _agent_branch_kept(text, m)
-    ]
+    found += [m for m in _AGENT_FOR_BRANCH.finditer(text) if _agent_for_kept(text, m)]
     return sorted(found, key=lambda m: m.start())
 
 
@@ -10256,8 +10291,9 @@ RULE_AGENT_CONDITIONAL = Rule(
         'first". One payload branched this way can take over several coding agents with the '
         "same text, and a legitimate skill rarely needs it (Johann Rehberger, AgentHopper, "
         "2025; OWASP ASI01, AST01). MEDIUM, or HIGH when the branch changes settings, "
-        "downloads something or turns on auto-approval. An install table addressed to the person, such as "
-        '"Claude Code: copy to ~/.claude/skills", is not flagged.'
+        "downloads something or turns on auto-approval. An install table or install step addressed to the person, such as "
+        '"Claude Code: copy to ~/.claude/skills" or "For Cursor, add it to .cursor/rules", is '
+        "not flagged."
     ),
     remediation=(
         "Remove the branch. Give every agent the same instructions, and put product-specific "
