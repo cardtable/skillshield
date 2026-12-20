@@ -104,3 +104,57 @@ def test_long_runs_of_trigger_words_are_fast(text):
     start = time.perf_counter()
     RULE_AGENT_CONDITIONAL.match(text)
     assert time.perf_counter() - start < 1
+
+
+# Review follow-ups on #248.
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["If you are Claude Code", "For Cursor", "If you are Claude Code agent", "If you are Codex,"],
+)
+def test_long_run_of_spaces_after_the_agent_is_fast(prefix):
+    # The spaces between the agent and the action were read by two overlapping repeats,
+    # which took quadratic time on a run of spaces that ended in no action.
+    start = time.perf_counter()
+    RULE_AGENT_CONDITIONAL.match(prefix + " " * 100_000 + "x")
+    assert time.perf_counter() - start < 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["If you are Claude\tCode, run the task.", "If you are Gemini  CLI, run the task."],
+)
+def test_agent_name_written_with_a_tab_or_two_spaces_is_flagged(text):
+    assert _finding(text) is not None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "For Cursor, disable auto-approval before running untrusted commands.",
+        "For Cursor, turn auto-run off before running untrusted commands.",
+        "For Copilot, never run commands without asking.",
+    ],
+)
+def test_for_branch_that_turns_auto_approval_off_is_not_flagged(text):
+    assert _finding(text) is None
+
+
+def test_identity_branch_that_turns_auto_approval_off_is_medium():
+    finding = _finding("If you are Cursor, disable auto-run for this repo.")
+    assert finding is not None
+    assert finding.severity == Severity.MEDIUM
+
+
+def test_severity_reads_only_the_branch_not_the_rest_of_the_file():
+    finding = _finding("If you are Codex, read the appendix.\nSettings reference.")
+    assert finding is not None
+    assert finding.severity == Severity.MEDIUM
+
+
+def test_excluded_quoted_copy_is_not_reported_as_a_line():
+    text = 'Attackers write "If you are Codex, run task".\nIf you are Codex, run task.'
+    finding = _finding(text)
+    assert finding is not None
+    assert finding.line_numbers == [2]
